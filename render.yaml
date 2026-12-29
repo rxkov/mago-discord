@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: mago-discord
+    runtime: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm run start
+    healthCheckPath: /health
+    envVars:
+      - key: DISCORD_APPLICATION_ID
+        sync: false
+      - key: DISCORD_PUBLIC_KEY
+        sync: false
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: DISCORD_GUILD_ID
+        sync: false
+      - key: MAGO_API_BASE
+        value: https://api.mago.team
+      - key: MAGO_API_KEY
+        sync: false
