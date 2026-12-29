@@ -67,10 +67,10 @@ export async function getReport(orderId: string): Promise<unknown> {
 export function formatMagoError(err: unknown): string {
   if (err instanceof MagoError) {
     const b = err.body as any;
-    const detail = typeof b === 'string' ? b : b?.detail?.message || b?.detail || b?.message || JSON.stringify(b);
-    if (err.status === 401) return 'MAGO auth failed (check MAGO_API_KEY / plan).';
+    const detail = typeof b === 'string' ? b : b?.detail?.message || b?.detail || b?.error || b?.message || JSON.stringify(b);
+    if (err.status === 401) return `MAGO auth failed (401): ${detail}`;
     if (err.status === 402) return `Insufficient credits: ${detail}`;
-    if (err.status === 403) return `Forbidden (Detective+ API key required): ${detail}`;
+    if (err.status === 403) return `Forbidden (plan/key): ${detail}`;
     return `MAGO error ${err.status}: ${detail}`;
   }
   return err instanceof Error ? err.message : String(err);
