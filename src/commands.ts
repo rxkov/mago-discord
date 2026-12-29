@@ -5,8 +5,8 @@ export const commands = [
     options: [
       {
         type: 3,
-        name: 'alvo',
-        description: 'Domínio, IP, email ou username (ex: mago.team)',
+        name: 'target',
+        description: 'domínio, IP, email ou username (ex: mago.team)',
         required: true,
       },
     ],

@@ -3,15 +3,14 @@ import { editOriginalResponse } from './discord-api.js';
 import { config } from './config.js';
 import type { DiscordInteraction, DiscordOption } from './types.js';
 
-function opt(options: DiscordOption[] | undefined, name: string): DiscordOption | undefined {
-  return options?.find((o) => o.name === name);
-}
 function optStr(options: DiscordOption[] | undefined, ...names: string[]): string | undefined {
   for (const name of names) {
-    const v = opt(options, name)?.value;
+    const v = options?.find((o) => o.name === name)?.value;
     if (typeof v === 'string' && v.trim()) return v.trim();
   }
-  return undefined;
+  // fallback: first string option
+  const first = options?.find((o) => typeof o.value === 'string');
+  return typeof first?.value === 'string' ? first.value.trim() : undefined;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -35,15 +34,15 @@ export async function handleCommand(interaction: DiscordInteraction): Promise<ob
     }
 
     if (name === 'scan') {
-      const target = optStr(opts, 'alvo', 'target');
-      if (!target) return immediate('Uso: `/scan alvo:mago.team`');
+      const target = optStr(opts, 'target', 'alvo');
+      if (!target) return immediate('Uso: `/scan mago.team`');
       runScan(interaction, target).catch(async (err) => {
         await editOriginalResponse(config.discordAppId, interaction.token, `⚠️ ${formatMagoError(err)}`).catch(() => {});
       });
       return deferred();
     }
 
-    return immediate(`Usa: \`/scan alvo:mago.team\``);
+    return immediate('Usa: `/scan mago.team`');
   } catch (err) {
     return immediate(`⚠️ ${formatMagoError(err)}`);
   }
@@ -54,24 +53,20 @@ async function runScan(interaction: DiscordInteraction, target: string) {
   const token = interaction.token;
   const edit = (msg: string) => editOriginalResponse(appId, token, msg);
 
-  await edit(`🔎 Scan em \`${target}\` iniciando...`);
-
+  await edit(`🔎 \`${target}\` — iniciando scan...`);
   const scan = await createScan(target, { passiveOnly: true, ai: false });
   const orderId = scan.order_id;
-  await edit(`🔎 Scan em \`${target}\` rodando...\nhttps://mago.team/report/${orderId}/`);
+  await edit(`🔎 \`${target}\` — rodando...\n${reportUrl(orderId)}`);
 
   const started = Date.now();
-  const timeoutMs = 10 * 60 * 1000;
   let last = '';
-
-  while (Date.now() - started < timeoutMs) {
+  while (Date.now() - started < 10 * 60 * 1000) {
     await sleep(5000);
     let s;
     try { s = await getScan(orderId); } catch { continue; }
-
     const status = String(s.status || '').toLowerCase();
     const p = s.progress;
-    const prog = p && p.total ? ` (${p.done ?? 0}/${p.total} módulos)` : '';
+    const prog = p && p.total ? ` (${p.done ?? 0}/${p.total})` : '';
 
     if (status !== last) {
       last = status;
@@ -79,23 +74,21 @@ async function runScan(interaction: DiscordInteraction, target: string) {
         await edit(`⏳ \`${target}\` — ${status}${prog}\n${reportUrl(orderId)}`);
       }
     }
-
     if (status === 'done' || status === 'completed') {
       const report = await getReport(orderId).catch(() => null);
       await edit(formatDone(target, orderId, report));
       return;
     }
     if (status === 'failed' || status === 'error') {
-      await edit(`❌ Scan \`${target}\` falhou.\n${reportUrl(orderId)}`);
+      await edit(`❌ \`${target}\` — falhou\n${reportUrl(orderId)}`);
       return;
     }
   }
-
-  await edit(`⏱️ \`${target}\` ainda rodando. Acompanha:\n${reportUrl(orderId)}`);
+  await edit(`⏱️ \`${target}\` — ainda rodando\n${reportUrl(orderId)}`);
 }
 
 function formatDone(target: string, orderId: string, report: unknown): string {
-  const lines: string[] = [`✅ \`${target}\` — scan concluído`];
+  const lines: string[] = [`✅ \`${target}\``];
   if (report && typeof report === 'object') {
     const r = report as any;
     const findings = r.findings_count ?? r.summary?.findings_count ?? (Array.isArray(r.findings) ? r.findings.length : undefined);
@@ -106,7 +99,6 @@ function formatDone(target: string, orderId: string, report: unknown): string {
     if (risk !== undefined) meta.push(`risco ${risk}`);
     if (findings !== undefined) meta.push(`${findings} achados`);
     if (meta.length) lines.push(meta.join(' · '));
-
     const items = Array.isArray(r.findings) ? r.findings : [];
     for (const f of items.slice(0, 6)) {
       const sev = f?.severity ? `[${String(f.severity).toUpperCase()}] ` : '';
