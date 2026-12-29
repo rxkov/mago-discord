@@ -1,10 +1,14 @@
 import express from 'express';
+import crypto from 'node:crypto';
 import { verifyKeyMiddleware, InteractionType, InteractionResponseType } from 'discord-interactions';
 import { config } from './config.js';
 import { handleCommand } from './handlers.js';
 import type { DiscordInteraction } from './types.js';
 
 const app = express();
+
+const keyFp = crypto.createHash('sha256').update(config.magoApiKey).digest('hex').slice(0, 12);
+console.log(`mago-discord config: magoApiBase=${config.magoApiBase} magoApiKey.len=${config.magoApiKey.length} magoApiKey.fp=${keyFp}`);
 
 app.get('/health', (_req, res) => {
   res.json({ ok: true, service: 'mago-discord' });
