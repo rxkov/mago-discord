@@ -1,12 +1,12 @@
 export const commands = [
   {
     name: 'scan',
-    description: 'Scan OSINT de um alvo (MAGO)',
+    description: 'Run a full OSINT scan on a target',
     options: [
       {
         type: 3,
         name: 'target',
-        description: 'domínio, IP, email ou username (ex: mago.team)',
+        description: 'Domain, IP, email, or username (e.g. mago.team)',
         required: true,
       },
     ],
