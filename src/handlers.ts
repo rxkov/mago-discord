@@ -1,102 +1,120 @@
-import { getCredits, createQuote, createScan, getScan, getReport, formatMagoError } from './mago.js';
+import { getCredits, createScan, getScan, getReport, formatMagoError } from './mago.js';
+import { editOriginalResponse } from './discord-api.js';
+import { config } from './config.js';
 import type { DiscordInteraction, DiscordOption } from './types.js';
 
 function opt(options: DiscordOption[] | undefined, name: string): DiscordOption | undefined {
   return options?.find((o) => o.name === name);
 }
-function optStr(options: DiscordOption[] | undefined, name: string): string | undefined {
-  const v = opt(options, name)?.value;
-  return typeof v === 'string' ? v : undefined;
-}
-function optBool(options: DiscordOption[] | undefined, name: string): boolean | undefined {
-  const v = opt(options, name)?.value;
-  return typeof v === 'boolean' ? v : undefined;
-}
-
-function content(text: string) {
-  return { type: 4, data: { content: text.slice(0, 1900) } };
+function optStr(options: DiscordOption[] | undefined, ...names: string[]): string | undefined {
+  for (const name of names) {
+    const v = opt(options, name)?.value;
+    if (typeof v === 'string' && v.trim()) return v.trim();
+  }
+  return undefined;
 }
 
-function reportUrl(orderId: string): string {
-  return `https://mago.team/report/${orderId}/`;
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const reportUrl = (orderId: string) => `https://mago.team/report/${orderId}/`;
+
+function immediate(content: string) {
+  return { type: 4, data: { content: content.slice(0, 1900) } };
+}
+function deferred() {
+  return { type: 5 };
 }
 
-export async function handleCommand(interaction: DiscordInteraction) {
+export async function handleCommand(interaction: DiscordInteraction): Promise<object> {
   const name = interaction.data?.name;
-  if (name !== 'mago') return content('Unknown command.');
-  const sub = interaction.data?.options?.[0];
-  const subName = sub?.name;
-  const args = sub?.options;
+  const opts = interaction.data?.options;
 
   try {
-    switch (subName) {
-      case 'ping': {
-        const credits = await getCredits();
-        return content(`pong 🧙  MAGO API ok. credits: ${credits.total} (monthly ${credits.monthly} / permanent ${credits.permanent})`);
-      }
-      case 'credits': {
-        const c = await getCredits();
-        return content(`MAGO credits — total: **${c.total}** (monthly ${c.monthly} / permanent ${c.permanent})`);
-      }
-      case 'quote': {
-        const target = optStr(args, 'target');
-        if (!target) return content('target is required');
-        const q = await createQuote(target, { ai: optBool(args, 'ai'), passiveOnly: optBool(args, 'passive_only') });
-        return content(
-          `Quote for \`${target}\`\n` +
-          `- offer: ${q.offer_id}\n- spells: ${q.spells.length}\n- est. credits: ${q.estimated_credits} (modules ${q.module_credits} + tokens ${q.token_credits})\n` +
-          `Use \`/mago scan target:${target}\` to run (charges credits).`
-        );
-      }
-      case 'scan': {
-        const target = optStr(args, 'target');
-        if (!target) return content('target is required');
-        const s = await createScan(target, { ai: optBool(args, 'ai'), passiveOnly: optBool(args, 'passive_only') });
-        return content(
-          `Scan started for \`${target}\`\n` +
-          `- order: \`${s.order_id}\`\n- status: ${s.status}\n- reserved: ${s.credits_reserved} credits\n` +
-          `- report: ${reportUrl(s.order_id)}\n` +
-          `Check: \`/mago status order_id:${s.order_id}\``
-        );
-      }
-      case 'status': {
-        const orderId = optStr(args, 'order_id');
-        if (!orderId) return content('order_id is required');
-        const s = await getScan(orderId);
-        const p = s.progress;
-        const prog = p ? ` (${p.done ?? 0}/${p.total ?? 0} done, ${p.running ?? 0} running)` : '';
-        return content(`Order \`${s.order_id}\`\n- status: **${s.status}**${prog}\n- target: ${s.target ?? '?'}\n- report: ${reportUrl(s.order_id)}`);
-      }
-      case 'report': {
-        const orderId = optStr(args, 'order_id');
-        if (!orderId) return content('order_id is required');
-        const [s, r] = await Promise.all([getScan(orderId), getReport(orderId).catch(() => null)]);
-        const summary = summarizeReport(r);
-        return content(`Report \`${orderId}\` (${s.status})\n${summary}\n${reportUrl(orderId)}`);
-      }
-      default:
-        return content(`Unknown subcommand: ${subName ?? '(none)'}`);
+    if (name === 'ping') {
+      const credits = await getCredits();
+      return immediate(`pong 🧙 MAGO online. créditos: ${credits.total}`);
     }
+
+    if (name === 'scan') {
+      const target = optStr(opts, 'alvo', 'target');
+      if (!target) return immediate('Uso: `/scan alvo:mago.team`');
+      runScan(interaction, target).catch(async (err) => {
+        await editOriginalResponse(config.discordAppId, interaction.token, `⚠️ ${formatMagoError(err)}`).catch(() => {});
+      });
+      return deferred();
+    }
+
+    return immediate(`Usa: \`/scan alvo:mago.team\``);
   } catch (err) {
-    return content(`⚠️ ${formatMagoError(err)}`);
+    return immediate(`⚠️ ${formatMagoError(err)}`);
   }
 }
 
-function summarizeReport(report: unknown): string {
-  if (!report || typeof report !== 'object') return '- report not ready yet (try again after scan completes)';
-  const r = report as any;
-  const parts: string[] = [];
-  const findings = r.findings_count ?? r.summary?.findings_count ?? (Array.isArray(r.findings) ? r.findings.length : undefined);
-  const risk = r.risk_score ?? r.summary?.risk_score ?? r.score;
-  const grade = r.grade ?? r.summary?.grade;
-  if (findings !== undefined) parts.push(`- findings: ${findings}`);
-  if (risk !== undefined) parts.push(`- risk: ${risk}`);
-  if (grade !== undefined) parts.push(`- grade: ${grade}`);
-  const top = Array.isArray(r.findings) ? r.findings.slice(0, 3) : [];
-  for (const f of top) {
-    const title = f?.title || f?.name || f?.type || 'finding';
-    const sev = f?.severity ? ` [${f.severity}]` : '';
-    parts.push(`- ${title}${sev}`);
+async function runScan(interaction: DiscordInteraction, target: string) {
+  const appId = config.discordAppId;
+  const token = interaction.token;
+  const edit = (msg: string) => editOriginalResponse(appId, token, msg);
+
+  await edit(`🔎 Scan em \`${target}\` iniciando...`);
+
+  const scan = await createScan(target, { passiveOnly: true, ai: false });
+  const orderId = scan.order_id;
+  await edit(`🔎 Scan em \`${target}\` rodando...\nhttps://mago.team/report/${orderId}/`);
+
+  const started = Date.now();
+  const timeoutMs = 10 * 60 * 1000;
+  let last = '';
+
+  while (Date.now() - started < timeoutMs) {
+    await sleep(5000);
+    let s;
+    try { s = await getScan(orderId); } catch { continue; }
+
+    const status = String(s.status || '').toLowerCase();
+    const p = s.progress;
+    const prog = p && p.total ? ` (${p.done ?? 0}/${p.total} módulos)` : '';
+
+    if (status !== last) {
+      last = status;
+      if (!['done', 'completed', 'failed', 'error'].includes(status)) {
+        await edit(`⏳ \`${target}\` — ${status}${prog}\n${reportUrl(orderId)}`);
+      }
+    }
+
+    if (status === 'done' || status === 'completed') {
+      const report = await getReport(orderId).catch(() => null);
+      await edit(formatDone(target, orderId, report));
+      return;
+    }
+    if (status === 'failed' || status === 'error') {
+      await edit(`❌ Scan \`${target}\` falhou.\n${reportUrl(orderId)}`);
+      return;
+    }
   }
-  return parts.length ? parts.join('\n') : '- report ready (open link for full details)';
+
+  await edit(`⏱️ \`${target}\` ainda rodando. Acompanha:\n${reportUrl(orderId)}`);
+}
+
+function formatDone(target: string, orderId: string, report: unknown): string {
+  const lines: string[] = [`✅ \`${target}\` — scan concluído`];
+  if (report && typeof report === 'object') {
+    const r = report as any;
+    const findings = r.findings_count ?? r.summary?.findings_count ?? (Array.isArray(r.findings) ? r.findings.length : undefined);
+    const risk = r.risk_score ?? r.summary?.risk_score ?? r.score;
+    const grade = r.grade ?? r.summary?.grade;
+    const meta: string[] = [];
+    if (grade !== undefined) meta.push(`grade ${grade}`);
+    if (risk !== undefined) meta.push(`risco ${risk}`);
+    if (findings !== undefined) meta.push(`${findings} achados`);
+    if (meta.length) lines.push(meta.join(' · '));
+
+    const items = Array.isArray(r.findings) ? r.findings : [];
+    for (const f of items.slice(0, 6)) {
+      const sev = f?.severity ? `[${String(f.severity).toUpperCase()}] ` : '';
+      const title = f?.title || f?.name || f?.type || f?.category || 'achado';
+      lines.push(`- ${sev}${title}`);
+    }
+    if (items.length > 6) lines.push(`- +${items.length - 6} mais`);
+  }
+  lines.push(reportUrl(orderId));
+  return lines.join('\n');
 }

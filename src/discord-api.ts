@@ -22,3 +22,21 @@ export async function upsertCommands(): Promise<unknown> {
   if (!res.ok) throw new Error(`Command register failed ${res.status}: ${text}`);
   return text ? JSON.parse(text) : null;
 }
+
+export async function editOriginalResponse(appId: string, interactionToken: string, content: string): Promise<void> {
+  const url = `https://discord.com/api/v10/webhooks/${appId}/${interactionToken}/messages/@original`;
+  await fetch(url, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: content.slice(0, 1900) }),
+  });
+}
+
+export async function postFollowup(appId: string, interactionToken: string, content: string): Promise<void> {
+  const url = `https://discord.com/api/v10/webhooks/${appId}/${interactionToken}`;
+  await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ content: content.slice(0, 1900) }),
+  });
+}
