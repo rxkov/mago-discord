@@ -22,7 +22,7 @@ export async function handleCommand(interaction: DiscordInteraction): Promise<ob
   try {
     if (name === 'ping') {
       const credits = await getCredits();
-      return immediate(`pong. MAGO online. credits: ${credits.total}`);
+      return immediate(`MAGO online. Credits: ${credits.total}`);
     }
     if (name === 'scan') {
       const target = optStr(opts, 'target', 'alvo');
@@ -63,8 +63,9 @@ function progressLine(target: string, status: string, progress: any, started: nu
   const done = Number(progress?.done ?? 0);
   const total = Number(progress?.total ?? 0);
   const running = Number(progress?.running ?? 0);
+  const err = Number((progress as any)?.error ?? 0);
   const parts: string[] = [];
-  if (total > 0) { parts.push(`${done}/${total} modules`); if (running > 0) parts.push(`${running} running`); }
+  if (total > 0) { parts.push(`${done}/${total} modules`); if (running > 0) parts.push(`${running} running`); if (err > 0) parts.push(`${err} errors`); }
   parts.push(elapsed(started));
   const icon = st === 'building report' ? '🧾' : st === 'queued' ? '🕒' : '⚙️';
   return `${icon} \`${target}\` — ${st} (${parts.join(' · ')})\nRequested by: ${who}`;
@@ -79,7 +80,7 @@ async function runScan(interaction: DiscordInteraction, target: string) {
 
   await edit(`🔎 \`${target}\` — starting scan\nRequested by: ${who}`);
   const scan = await createScan(target, { passiveOnly: false, ai: false });
-  await edit(`🕒 \`${target}\` — scan queued\nRequested by: ${who}`);
+  await edit(`🕒 \`${target}\` — queued\nRequested by: ${who}`);
 
   let lastKey = '';
   while (Date.now() - started < 15 * 60 * 1000) {
@@ -97,7 +98,7 @@ async function runScan(interaction: DiscordInteraction, target: string) {
     }
     if (status === 'done' || status === 'completed') {
       await edit(`🧾 \`${target}\` — building report (${elapsed(started)})\nRequested by: ${who}`);
-      const report = await getReport(scan.order_id).catch(() => null);
+      const report = await fetchReportWithRetry(scan.order_id);
       await sendReport(appId, token, target, report, started, who);
       return;
     }
@@ -106,7 +107,14 @@ async function runScan(interaction: DiscordInteraction, target: string) {
       return;
     }
   }
-  await edit(`⏱️ \`${target}\` — still running after ${elapsed(started)}.\nRequested by: ${who}`);
+  await edit(`⏱️ \`${target}\` — still running after ${elapsed(started)}\nRequested by: ${who}`);
+}
+
+async function fetchReportWithRetry(orderId: string): Promise<unknown> {
+  for (let i = 0; i < 6; i++) {
+    try { return await getReport(orderId); } catch { await sleep(3000); }
+  }
+  return null;
 }
 
 async function sendReport(appId: string, token: string, target: string, report: unknown, started: number, who: string) {
@@ -129,11 +137,13 @@ const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'obj
 
 function formatReport(target: string, report: unknown, started: number, who: string): string[] {
   if (!isObj(report)) {
-    return [`✅ **${target}** — scan complete (${elapsed(started)})\nRequested by: ${who}\nReport unavailable.`];
+    return [`**OSINT Report**\nTarget: \`${target}\`\nStatus: complete (${elapsed(started)})\nRequested by: ${who}\n\nReport unavailable.`];
   }
   const r = report as any;
   const lines: string[] = [];
-  lines.push(`✅ **${target}** — scan complete (${elapsed(started)})`);
+  lines.push('**OSINT Report**');
+  lines.push(`Target: \`${target}\``);
+  lines.push(`Status: complete (${elapsed(started)})`);
   lines.push(`Requested by: ${who}`);
 
   const risk = r.score?.numeric ?? r.risk_score ?? r.summary?.risk_score;
@@ -141,36 +151,40 @@ function formatReport(target: string, report: unknown, started: number, who: str
   const findings = Array.isArray(r.findings) ? r.findings : [];
   const count = r.executive_summary?.key_findings_count ?? r.findings_count ?? r.summary?.findings_count ?? findings.length;
   const meta: string[] = [];
-  if (grade !== undefined && grade !== null && grade !== '') meta.push(`grade ${grade}`);
-  if (risk !== undefined && risk !== null && risk !== '') meta.push(`risk ${risk}/100`);
-  if (count !== undefined && count !== null) meta.push(`${count} findings`);
-  if (meta.length) lines.push(meta.join(' · '));
+  if (grade !== undefined && grade !== null && grade !== '') meta.push(`Grade: ${grade}`);
+  if (risk !== undefined && risk !== null && risk !== '') meta.push(`Risk: ${risk}/100`);
+  if (count !== undefined && count !== null) meta.push(`Findings: ${count}`);
+  if (meta.length) lines.push(meta.join(' | '));
 
   const exec = pickText(r?.executive_summary?.text, r?.summary?.text, typeof r?.executive_summary === 'string' ? r.executive_summary : null, typeof r?.summary === 'string' ? r.summary : null);
   if (exec) { lines.push('', '**Summary**', exec); }
 
-  // Modules / coverage
   const modules = extractModules(r);
   if (modules.length) {
     lines.push('', `**Modules (${modules.length})**`);
     lines.push(modules.join(', '));
   }
 
-  // Pivots / canvas
   const pivots = extractPivots(r);
   if (pivots.length) {
     lines.push('', `**Pivots (${pivots.length})**`);
     for (const p of pivots) lines.push(`- ${p}`);
   }
 
-  // Findings
+  const groups = groupFindings(findings);
   if (findings.length) {
     lines.push('', `**Findings (${findings.length})**`);
-    for (const [i, f] of findings.entries()) {
-      lines.push(...formatFinding(f, i + 1));
+    let n = 1;
+    for (const g of groups) {
+      if (g.kind === 'single') {
+        lines.push(...formatFinding(g.finding, n++));
+      } else {
+        lines.push(...formatGroup(g, n));
+        n += g.items.length;
+      }
     }
   } else {
-    lines.push('', 'No findings reported.');
+    lines.push('', '**Findings**', 'No findings reported.');
   }
 
   return chunkLines(lines, 1900);
@@ -190,7 +204,7 @@ function extractModules(r: any): string[] {
   const out: string[] = [];
   const cov = r.spell_coverage;
   if (isObj(cov)) {
-    for (const key of ['executed', 'spells', 'modules', 'ran', 'completed']) {
+    for (const key of ['executed', 'spells', 'modules', 'ran', 'completed', 'planned']) {
       const v = (cov as any)[key];
       if (Array.isArray(v)) for (const item of v) {
         const name = typeof item === 'string' ? item : clean(item?.spell || item?.name || item?.slug || item?.id);
@@ -199,27 +213,59 @@ function extractModules(r: any): string[] {
     }
   }
   const meth = r.methodology;
-  if (isObj(meth) && Array.isArray(meth.tools)) {
-    for (const t of meth.tools) { const name = clean(t); if (name) out.push(name); }
-  }
+  if (isObj(meth) && Array.isArray(meth.tools)) for (const t of meth.tools) { const name = clean(t); if (name) out.push(name); }
   if (Array.isArray(r.modules)) for (const m of r.modules) { const name = typeof m === 'string' ? m : clean(m?.name || m?.slug); if (name) out.push(name); }
+  if (Array.isArray(r.jobs)) for (const j of r.jobs) { const name = clean(j?.spell || j?.module || j?.name); if (name) out.push(name); }
   return [...new Set(out.filter(Boolean))];
 }
 
 function extractPivots(r: any): string[] {
   const out: string[] = [];
-  const canvas = r.canvas;
-  const pivots = Array.isArray(canvas?.pivots) ? canvas.pivots : Array.isArray(r.pivots) ? r.pivots : [];
+  const pivots = Array.isArray(r?.canvas?.pivots) ? r.canvas.pivots : Array.isArray(r?.pivots) ? r.pivots : [];
   for (const p of pivots) {
     if (!isObj(p)) { const s = clean(p); if (s) out.push(s); continue; }
     const spell = clean(p.spell || p.module || p.name || p.type);
     const target = clean(p.target || p.value || p.input);
     const status = clean(p.status || p.state);
     const reason = clean(p.reason || p.why || p.summary);
-    const bits = [spell, target ? `-> ${target}` : '', status ? `[${status}]` : '', reason ? `(${reason})` : ''].filter(Boolean);
+    const bits = [spell || 'pivot', target ? `-> ${target}` : '', status ? `[${status}]` : '', reason ? `- ${reason}` : ''].filter(Boolean);
     if (bits.length) out.push(bits.join(' '));
   }
   return out;
+}
+
+type Group = { kind: 'single'; finding: any } | { kind: 'group'; label: string; severity: string; items: any[] };
+
+function groupFindings(findings: any[]): Group[] {
+  const groups: Group[] = [];
+  const handleMatches: any[] = [];
+  for (const f of findings) {
+    if (!isObj(f)) { groups.push({ kind: 'single', finding: f }); continue; }
+    const title = clean(f.title || f.name || '').toLowerCase();
+    const type = clean(f.type || '').toLowerCase();
+    const isHandle = (title.includes('handle match') || title.includes('username match') || type.includes('handle') || type.includes('username')) && (title.includes('unconfirmed') || clean(f.description).toLowerCase().includes('not proof'));
+    if (isHandle) { handleMatches.push(f); continue; }
+    groups.push({ kind: 'single', finding: f });
+  }
+  if (handleMatches.length > 0) {
+    groups.push({ kind: 'group', label: 'Unconfirmed public handle matches', severity: 'INFO', items: handleMatches });
+  }
+  return groups;
+}
+
+function formatGroup(g: Extract<Group, { kind: 'group' }>, start: number): string[] {
+  const lines: string[] = [];
+  lines.push(`${start}. [${g.severity}] ${g.label} (${g.items.length})`);
+  for (const f of g.items) {
+    const title = clean(f.title || f.name || f.type || 'Match');
+    const evidence = formatEvidence(f.evidence);
+    const desc = clean(f.description || f.summary || '');
+    const url = evidence.find(e => e.startsWith('http')) || extractUrl(desc);
+    lines.push(`   - ${title}${url ? `: ${url}` : ''}`);
+    const note = desc && !url ? truncate(desc, 180) : '';
+    if (note) lines.push(`     ${note}`);
+  }
+  return lines;
 }
 
 function formatFinding(f: any, n: number): string[] {
@@ -233,19 +279,28 @@ function formatFinding(f: any, n: number): string[] {
   const meta: string[] = [];
   if (clean(f.source)) meta.push(`source: ${clean(f.source)}`);
   if (clean(f.module) || clean(f.spell)) meta.push(`module: ${clean(f.module || f.spell)}`);
-  if (clean(f.confidence)) meta.push(`confidence: ${clean(f.confidence)}`);
+  if (clean((f as any).confidence)) meta.push(`confidence: ${clean((f as any).confidence)}`);
   if (meta.length) lines.push(`   ${meta.join(' | ')}`);
   const evidence = formatEvidence(f.evidence);
   if (evidence.length) {
     lines.push('   Evidence:');
-    for (const e of evidence) lines.push(`   - ${e}`);
+    for (const e of evidence) lines.push(`   - ${truncate(e, 300)}`);
   }
-  const refs = formatRefs(f.references);
+  const refs = formatRefs((f as any).references);
   if (refs.length) {
     lines.push('   References:');
-    for (const ref of refs) lines.push(`   - ${ref}`);
+    for (const ref of refs) lines.push(`   - ${truncate(ref, 300)}`);
   }
   return lines;
+}
+
+function extractUrl(s: string): string {
+  const m = s.match(/https?:\/\/[^\s)]+/);
+  return m ? m[0] : '';
+}
+
+function truncate(s: string, max: number): string {
+  return s.length > max ? s.slice(0, max - 1) + '…' : s;
 }
 
 function formatEvidence(evidence: any): string[] {
@@ -260,7 +315,7 @@ function formatEvidence(evidence: any): string[] {
       if (label && val) out.push(`${label}: ${val}`);
       else if (val) out.push(val);
       else {
-        const flat = Object.entries(it).slice(0, 6).map(([k, v]) => `${k}=${clean(v)}`).filter(x => !x.endsWith('=')).join(', ');
+        const flat = Object.entries(it).slice(0, 8).map(([k, v]) => `${k}=${clean(v)}`).filter(x => !x.endsWith('=')).join(', ');
         if (flat) out.push(flat);
       }
     }
