@@ -38,13 +38,6 @@ export async function handleCommand(interaction: DiscordInteraction): Promise<ob
   }
 }
 
-const STATUS: Record<string, string> = {
-  pending: 'queued', queued: 'queued', created: 'created',
-  running: 'running', processing: 'processing',
-  building: 'building report', building_report: 'building report', reporting: 'building report',
-  done: 'done', completed: 'done', failed: 'failed', error: 'failed',
-};
-const statusLabel = (s: string) => STATUS[s.toLowerCase()] || s.toLowerCase();
 const elapsed = (started: number) => {
   const sec = Math.max(0, Math.floor((Date.now() - started) / 1000));
   if (sec < 60) return `${sec}s`;
@@ -58,17 +51,32 @@ function requesterLabel(interaction: DiscordInteraction): string {
   return `${name} (discord_id:${id})`;
 }
 
+function phaseLabel(status: string, progress: any): { icon: string; text: string } {
+  const s = String(status || '').toLowerCase();
+  if (['pending', 'queued', 'created'].includes(s)) {
+    return { icon: '🕒', text: 'Queued — starting shortly' };
+  }
+  if (['building', 'building_report', 'reporting'].includes(s)) {
+    return { icon: '🧾', text: 'Building your report' };
+  }
+  if (['running', 'processing'].includes(s)) {
+    const done = Number(progress?.done ?? 0);
+    const total = Number(progress?.total ?? 0);
+    if (total > 0) {
+      const r = done / Math.max(total, 1);
+      if (r < 0.15) return { icon: '🔎', text: 'Collecting public data' };
+      if (r < 0.45) return { icon: '🔎', text: 'Checking sources and exposures' };
+      if (r < 0.8) return { icon: '⚙️', text: 'Analyzing and correlating signals' };
+      return { icon: '⚙️', text: 'Finishing up' };
+    }
+    return { icon: '🔎', text: 'Scan in progress' };
+  }
+  return { icon: '🔎', text: 'Scan in progress' };
+}
+
 function progressLine(target: string, status: string, progress: any, started: number, who: string): string {
-  const st = statusLabel(status);
-  const done = Number(progress?.done ?? 0);
-  const total = Number(progress?.total ?? 0);
-  const running = Number(progress?.running ?? 0);
-  const err = Number((progress as any)?.error ?? 0);
-  const parts: string[] = [];
-  if (total > 0) { parts.push(`${done}/${total} modules`); if (running > 0) parts.push(`${running} running`); if (err > 0) parts.push(`${err} errors`); }
-  parts.push(elapsed(started));
-  const icon = st === 'building report' ? '🧾' : st === 'queued' ? '🕒' : '⚙️';
-  return `${icon} \`${target}\` — ${st} (${parts.join(' · ')})\nRequested by: ${who}`;
+  const phase = phaseLabel(status, progress);
+  return `${phase.icon} **${target}** — ${phase.text} · ${elapsed(started)} elapsed\nRequested by: ${who}`;
 }
 
 async function runScan(interaction: DiscordInteraction, target: string) {
@@ -158,12 +166,6 @@ function formatReport(target: string, report: unknown, started: number, who: str
 
   const exec = pickText(r?.executive_summary?.text, r?.summary?.text, typeof r?.executive_summary === 'string' ? r.executive_summary : null, typeof r?.summary === 'string' ? r.summary : null);
   if (exec) { lines.push('', '**Summary**', exec); }
-
-  const modules = extractModules(r);
-  if (modules.length) {
-    lines.push('', `**Modules (${modules.length})**`);
-    lines.push(modules.join(', '));
-  }
 
   const pivots = extractPivots(r);
   if (pivots.length) {
